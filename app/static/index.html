@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listen-In</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --fg:#1d1d1b; --muted:#6b6b66; --line:#e3e3de; --accent:#4b53bc; --bad:#b42318; --ok:#1a7f37; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#1f1f1d; --fg:#ececea; --muted:#9a9a94; --line:#33332f; --accent:#8b91f0; --bad:#f97066; --ok:#4ac26b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:8px 0 4px; }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
+  button, a.btn { display:inline-block; padding:7px 12px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); font:inherit; font-size:14px; cursor:pointer; text-decoration:none; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; margin-top:12px; }
+  .m { border-top:1px solid var(--line); padding:12px 0; }
+  .m:first-child { border-top:0; }
+  .t { font-weight:600; }
+  .meta { color:var(--muted); font-size:13px; margin:2px 0 8px; }
+  .st { font-size:12px; padding:1px 8px; border-radius:99px; border:1px solid var(--line); }
+  .st.done { color:var(--ok); } .st.failed { color:var(--bad); }
+  .err { color:var(--bad); font-size:13px; }
+  .actions { display:flex; flex-wrap:wrap; gap:6px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Listen-In</h1>
+
+  <div class="card" id="keycard">
+    <label for="key">API key</label>
+    <input id="key" type="password" autocomplete="off">
+  </div>
+
+  <div class="card">
+    <label for="url">Teams meeting link</label>
+    <input id="url" placeholder="https://teams.microsoft.com/l/meetup-join/...">
+    <div class="row">
+      <div><label for="title">Title (optional)</label><input id="title"></div>
+      <div><label for="when">Join at (optional, your local time)</label><input id="when" type="datetime-local"></div>
+    </div>
+    <button class="primary" onclick="send()">Send bot</button>
+    <div class="err" id="formerr"></div>
+    <details style="margin-top:12px"><summary>Or upload a recording</summary>
+      <input id="file" type="file" accept="audio/*,video/*" style="margin-top:8px">
+      <button onclick="upload()" style="margin-top:8px">Upload &amp; transcribe</button>
+    </details>
+  </div>
+
+  <div class="card"><div id="list">Loading…</div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let KEY = '';
+try { KEY = localStorage.getItem('nt_key') || ''; } catch {}
+$('key').value = KEY;
+$('key').addEventListener('change', e => { KEY = e.target.value; try { localStorage.setItem('nt_key', KEY); } catch {} refresh(); });
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'X-API-Key': KEY, ...(opts.headers || {}) } });
+  if (!r.ok) { let d; try { d = (await r.json()).detail; } catch {} throw new Error(typeof d === 'string' ? d : JSON.stringify(d) || r.statusText); }
+  return r;
+}
+
+async function send() {
+  $('formerr').textContent = '';
+  const body = { url: $('url').value.trim() };
+  if ($('title').value.trim()) body.title = $('title').value.trim();
+  if ($('when').value) body.join_at = new Date($('when').value).toISOString();
+  try {
+    await api('/meetings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    $('url').value = $('title').value = $('when').value = '';
+    refresh();
+  } catch (e) { $('formerr').textContent = e.message; }
+}
+
+async function upload() {
+  const f = $('file').files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  try { await api('/meetings/upload', { method: 'POST', body: fd }); $('file').value = ''; refresh(); }
+  catch (e) { $('formerr').textContent = e.message; }
+}
+
+async function act(id, what) {
+  if (what === 'delete' && !confirm('Delete this meeting and all its files?')) return;
+  const method = what === 'delete' ? 'DELETE' : 'POST';
+  const path = what === 'delete' ? `/meetings/${id}` : `/meetings/${id}/${what}`;
+  try { await api(path, { method }); } catch (e) { alert(e.message); }
+  refresh();
+}
+
+async function copyMd(id, btn) {
+  try {
+    const text = await (await api(`/meetings/${id}/transcript.md`)).text();
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy transcript', 1500);
+  } catch (e) { alert(e.message); }
+}
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtDur = s => s ? (s >= 3600 ? `${Math.floor(s/3600)}h ${Math.round(s%3600/60)}m` : `${Math.round(s/60)} min`) : '';
+const k = () => `key=${encodeURIComponent(KEY)}`;
+
+async function refresh() {
+  let ms;
+  try { ms = await (await api('/meetings')).json(); }
+  catch (e) { $('list').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (!ms.length) { $('list').textContent = 'No meetings yet.'; return; }
+  $('list').innerHTML = ms.map(m => {
+    const when = new Date((m.started_at || m.join_at || m.created_at)).toLocaleString();
+    const meta = [when, fmtDur(m.duration_s), m.screens ? `${m.screens} screens` : ''].filter(Boolean).join(' · ');
+    const b = [];
+    if (m.live) b.push(`<button onclick="act('${m.id}','stop')">${m.status === 'scheduled' ? 'Cancel' : 'Stop & leave'}</button>`);
+    if (m.has_transcript) {
+      b.push(`<a class="btn" href="/meetings/${m.id}/bundle.zip?${k()}">Download zip</a>`);
+      b.push(`<button onclick="copyMd('${m.id}', this)">Copy transcript</button>`);
+      b.push(`<a class="btn" target="_blank" href="/meetings/${m.id}/transcript.md?${k()}">View</a>`);
+    }
+    if (!m.live && ['done', 'failed'].includes(m.status)) b.push(`<button onclick="act('${m.id}','reprocess')">Reprocess</button>`);
+    if (m.source === 'teams' && m.status === 'failed') b.push(`<a class="btn" target="_blank" href="/meetings/${m.id}/files/debug/final.png?${k()}">Debug screenshot</a>`);
+    b.push(`<button onclick="act('${m.id}','delete')">Delete</button>`);
+    return `<div class="m">
+      <div><span class="t">${esc(m.title || (m.source === 'teams' ? 'Teams meeting' : 'Upload'))}</span>
+        <span class="st ${esc(m.status)}">${esc(m.status.replace('_', ' '))}</span></div>
+      <div class="meta">${esc(meta)}</div>
+      ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}
+      <div class="actions">${b.join('')}</div></div>`;
+  }).join('');
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

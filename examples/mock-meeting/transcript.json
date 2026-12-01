@@ -1,0 +1,85 @@
+{
+  "meeting": {
+    "id": "30128ddb09b1",
+    "title": "Budget review (mock)",
+    "source": "teams",
+    "url": "http://localhost:8765/index.html",
+    "started_at": "2026-12-01T10:18:11+00:00",
+    "duration_s": 50.68175,
+    "language": "en",
+    "speaker_method": "Teams speaking indicator only (no voice clustering)"
+  },
+  "participants": [
+    {
+      "name": "Alice Johnson",
+      "speaking_s": 16,
+      "seen_via": [
+        "tile"
+      ]
+    },
+    {
+      "name": "Bob Smith",
+      "speaking_s": 11,
+      "seen_via": [
+        "tile"
+      ]
+    },
+    {
+      "name": "Carol Diaz",
+      "speaking_s": 0,
+      "seen_via": [
+        "chat"
+      ]
+    }
+  ],
+  "utterances": [
+    {
+      "start": 0.56,
+      "end": 8.2,
+      "speaker": "Alice Johnson",
+      "text": "Good morning, everyone. Let's review the quarterly budget. Marketing spend came in about 10% over plan."
+    },
+    {
+      "start": 9.7,
+      "end": 16.34,
+      "speaker": "Bob Smith",
+      "text": "Thank you, Alice. The overage was mostly the conference move. I can send a breakdown by Friday."
+    },
+    {
+      "start": 17.6,
+      "end": 26.36,
+      "speaker": "Alice Johnson",
+      "text": "Great. Please also include the projection for next quarter. We decided to freeze new vendor contracts until January."
+    },
+    {
+      "start": 28.06,
+      "end": 32.58,
+      "speaker": "Bob Smith",
+      "text": "Understood. I will share the slides out so everyone can see the numbers."
+    }
+  ],
+  "chat": [
+    {
+      "t": -2.15,
+      "sender": "Carol Diaz",
+      "sent_at": "2026-12-01T10:18:09.131Z",
+      "text": "Before we start: agenda is in https://example.com/agenda"
+    },
+    {
+      "t": 18.07,
+      "sender": "Carol Diaz",
+      "sent_at": "2026-12-01T10:18:29.351Z",
+      "text": "I can help Bob with the breakdown."
+    }
+  ],
+  "screens": [
+    {
+      "t": 30.79,
+      "file": "screens/001_00-00-30.jpg"
+    },
+    {
+      "t": 40.09,
+      "file": "screens/002_00-00-40.jpg"
+    }
+  ]
+}
