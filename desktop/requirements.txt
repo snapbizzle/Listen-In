@@ -1,8 +1,7 @@
-# Windows desktop app (local capture). The server (Docker) uses ../requirements.txt.
+# Listen-In for Windows.
 faster-whisper==1.2.1
 numpy==2.5.5
 pillow==13.0.0
 soundcard==0.4.6
 mss==10.2.0
 sherpa-onnx==2.0.3
-playwright==1.65.2  # drives your installed Edge/Chrome for 'Sign in for the bot' (no browser download)

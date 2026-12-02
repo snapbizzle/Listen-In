@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.timeline import EventLog, ScreenKeeper
+from core.timeline import EventLog, ScreenKeeper
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,7 @@ class Track:
         self.level = 0.0  # 0..1, for the meter
         self.error: str | None = None
         self._written = 0
+        self._latency_logged = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name=f"rec-{label}", daemon=True)
 
@@ -61,15 +62,29 @@ class Track:
                 while not self._stop.is_set():
                     data = rec.record(numframes=int(SR * BLOCK_S))
                     mono = data.mean(axis=1) if data.ndim == 2 else data
-                    self._place(f, mono.astype(np.float32))
+                    self._place(f, mono.astype(np.float32), self._latency(rec))
         except Exception as e:  # a missing/unplugged device shouldn't kill the other track
             log.exception("%s track failed", self.label)
             self.error = f"{type(e).__name__}: {e}"
             self.level = 0.0
 
-    def _place(self, f, block: np.ndarray) -> None:
+    def _latency(self, rec) -> float:
+        """Seconds the audio spent in buffers before reaching us, when the backend reports it
+        (PulseAudio does; Windows' shared-mode buffering is typically only 10-30 ms). Without
+        it, two devices with different buffering would be shifted against each other."""
+        try:
+            lat = float(getattr(rec, "latency", 0.0) or 0.0)
+        except Exception:
+            lat = 0.0
+        lat = min(max(lat, 0.0), 2.0)
+        if not self._latency_logged:
+            self._latency_logged = True
+            log.info("%s track: buffering latency %.0f ms", self.label, lat * 1000)
+        return lat
+
+    def _place(self, f, block: np.ndarray, latency: float = 0.0) -> None:
         """Write the block where it belongs in time: pad gaps with silence, drop overlaps."""
-        end_expected = int((time.time() - self.t0) * SR)
+        end_expected = int((time.time() - latency - self.t0) * SR)
         start_expected = end_expected - len(block)
         if start_expected - self._written > SR // 4:  # >250 ms missing: device stalled; fill
             gap = start_expected - self._written

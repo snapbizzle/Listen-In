@@ -1,29 +1,16 @@
-"""Builds the per-meeting dataset: transcript.md (for Claude), transcript.json, screens/."""
+"""Builds the per-meeting dataset: transcript.md (for Claude), transcript.json, screens/, and a zip."""
 
 import io
 import json
-import re
 import zipfile
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from . import config
-
 SENTENCE_GAP_S = 2.0   # same speaker: a pause this long after a finished sentence starts a new paragraph
 LONG_GAP_S = 8.0       # ...and this long starts one even mid-sentence
 MAX_UTTERANCE_S = 90   # split long monologues at the next sentence end
 _SENTENCE_END = (".", "?", "!")
-SOURCES = {
-    "teams": "Microsoft Teams meeting (Listen-In bot)",
-    "local": "Microsoft Teams meeting (recorded on the participant's computer)",
-    "upload": "Uploaded recording",
-}
-_ROSTER_HEADER = re.compile(r"\(\d+\)\s*$")  # "In this meeting (2)" from older event logs
-
-
-def _norm(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 def ts(sec: float) -> str:
@@ -38,6 +25,7 @@ def _dur(sec: float) -> str:
 
 
 def utterances(words: list[dict]) -> list[dict]:
+    """Group labeled words into paragraphs: one per speaker turn, split on long pauses."""
     out: list[dict] = []
     cur: dict | None = None
     for w in words:
@@ -62,31 +50,16 @@ def utterances(words: list[dict]) -> list[dict]:
 def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
           speaker_method: str, language: str) -> None:
     utts = utterances(words)
-    chat = [e for e in events if e["type"] == "chat"]
     screens = [e for e in events if e["type"] == "screen" and (out_dir / e["file"]).exists()]
 
-    # Participants: everyone seen anywhere, with speaking time.
     talk: dict[str, float] = defaultdict(float)
     for u in utts:
-        if u["speaker"]:
+        if u["speaker"] and u["speaker"] != "Unknown":
             talk[u["speaker"]] += u["end"] - u["start"]
-    seen: dict[str, set[str]] = defaultdict(set)
-    for e in events:
-        if e["type"] == "participant":
-            seen[e["name"]].add(e["via"])
-    bots = {_norm(meta.get("bot_name") or ""), _norm(config.BOT_NAME)} - {""}
-    names = [n for n in sorted(set(talk) | set(seen), key=lambda n: -talk.get(n, 0))
-             if n and n != "Unknown" and _norm(n) not in bots and not _ROSTER_HEADER.search(n)]
-    participants = [{"name": n, "speaking_s": round(talk.get(n, 0)), "seen_via": sorted(seen.get(n, []))}
-                    for n in names]
+    participants = [{"name": n, "speaking_s": round(s)} for n, s in sorted(talk.items(), key=lambda kv: -kv[1])]
 
-    # Timeline: speech, chat and screen changes in one stream.
-    timeline = [("speech", u["start"], u) for u in utts]
-    timeline += [("chat", e["t"], e) for e in chat]
-    timeline += [("screen", e["t"], e) for e in screens]
-    timeline += [("share", e["t"], e) for e in events if e["type"] in ("screen_share_start", "screen_share_end")]
-    order = {"share": 0, "screen": 1, "chat": 2, "speech": 3}  # tie-break within the same moment
-    timeline.sort(key=lambda x: (x[1], order[x[0]] if not (x[0] == "share" and x[2]["type"].endswith("end")) else 4))
+    timeline = [("screen", e["t"], e) for e in screens] + [("speech", u["start"], u) for u in utts]
+    timeline.sort(key=lambda x: (x[1], x[0] == "speech"))  # a screen change before speech at the same moment
 
     title = meta.get("title") or "Meeting"
     started = meta.get("started_at")
@@ -96,26 +69,22 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
           "| | |", "|---|---|",
           f"| Date | {date} |",
           f"| Duration | {_dur(meta.get('duration_s') or 0)} |",
-          f"| Source | {SOURCES.get(meta.get('source'), 'Recording')} |",
+          "| Source | Microsoft Teams meeting, recorded on the participant's computer |",
           f"| Language | {language or 'unknown'} |",
           f"| Speaker labels | {speaker_method} |",
-          f"| Chat messages | {len(chat)} |",
           f"| Screen captures | {len(screens)} (in `screens/`) |",
           "",
           "> **About this transcript.** It was generated automatically. Speech was transcribed by "
           "Whisper and may contain misheard words, especially names and jargon. Times are "
           "`[HH:MM:SS]` from the start of the recording. How speakers were labeled is listed "
-          "under *Speaker labels* above; `Speaker N` is a voice that could not be matched to a "
-          "name, and attribution can be wrong during crosstalk. "
-          "`[CHAT]` lines are messages from the meeting chat. `[SCREEN]` lines mark a change in "
-          "the shared screen and name the image file showing it.",
+          "under *Speaker labels* above; `Speaker N` is a voice whose name isn't known, and "
+          "attribution can be wrong when people talk over each other. `[SCREEN]` lines mark a "
+          "change on screen and name the image file showing it.",
           ""]
 
     if participants:
-        md += ["## Participants", ""]
-        for p in participants:
-            spoke = f"spoke {_dur(p['speaking_s'])}" if p["speaking_s"] else "did not speak (or not identified)"
-            md.append(f"- **{p['name']}**: {spoke}")
+        md += ["## Speakers", ""]
+        md += [f"- **{p['name']}**: spoke {_dur(p['speaking_s'])}" for p in participants]
         md.append("")
 
     md += ["## Transcript", ""]
@@ -123,27 +92,17 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
         if kind == "speech":
             who = e.get("speaker")
             md.append(f"**[{ts(t)}] {who}:** {e['text']}" if who else f"**[{ts(t)}]** {e['text']}")
-        elif kind == "chat":
-            sender = e.get("sender") or "Someone"
-            text = e["text"].replace("\n", " \n> ")
-            when = ts(t) if t >= 0 else "before recording"
-            md.append(f"> **[{when}] [CHAT] {sender}:** {text}")
-        elif kind == "screen":
-            md.append(f"*[{ts(t)}] [SCREEN] Shared screen changed: see `{e['file']}`*")
-        elif kind == "share":
-            started_share = e["type"] == "screen_share_start"
-            md.append(f"*[{ts(t)}] [SCREEN] Screen sharing {'started' if started_share else 'stopped'}*")
+        else:
+            md.append(f"*[{ts(t)}] [SCREEN] Screen changed: see `{e['file']}`*")
         md.append("")
 
     (out_dir / "transcript.md").write_text("\n".join(md), encoding="utf-8")
 
     data = {
-        "meeting": {k: meta.get(k) for k in ("id", "title", "source", "url", "started_at", "duration_s")}
+        "meeting": {k: meta.get(k) for k in ("id", "title", "started_at", "duration_s")}
         | {"language": language, "speaker_method": speaker_method},
-        "participants": participants,
+        "speakers": participants,
         "utterances": utts,
-        "chat": [{"t": e["t"], "sender": e.get("sender"), "sent_at": e.get("sent_at"), "text": e["text"]}
-                 for e in chat],
         "screens": [{"t": e["t"], "file": e["file"]} for e in screens],
     }
     (out_dir / "transcript.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

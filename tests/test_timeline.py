@@ -1,8 +1,6 @@
 from PIL import Image, ImageDraw
 
-import pytest
-
-from app import assemble, timeline
+from core import assemble, timeline
 
 
 def slide(text: str) -> Image.Image:
@@ -41,13 +39,6 @@ def test_never_settling_screen_still_sampled(monkeypatch):
     seq = ["ABCDEF"[i % 6] * (i % 7 + 1) for i in range(30)]  # different every sample, 90 s
     saved = run_frames(seq, monkeypatch)
     assert 2 <= len(saved) <= 4  # about one per UNSETTLED_MAX_S, not one per sample
-
-
-def test_roster_headers_filtered():
-    capture = pytest.importorskip("app.capture")  # needs playwright (the bot), not the desktop app
-    for header in ("In this meeting (2)", "Invited (1)", "In the lobby (3)"):
-        assert capture.ROSTER_HEADER.search(header)
-    assert not capture.ROSTER_HEADER.search("Bryce Marquardt")
 
 
 def test_same_speaker_pause_mid_sentence_stays_one_paragraph():
