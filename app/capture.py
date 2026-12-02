@@ -32,13 +32,20 @@ log = logging.getLogger(__name__)
 # A tile's data-tid is the participant's name, unless it looks like an internal id.
 ID_LIKE = re.compile(r"^[0-9a-f-]{16,}$|stream|tile|outline|video|participant|^\d+$", re.I)
 
+# Roster section headers, e.g. "In this meeting (2)", "Invited (1)", "In the lobby (3)".
+UNSETTLED_MAX_S = 30  # keep a frame at least this often while the screen never settles
+
+ROSTER_HEADER = re.compile(r"\(\d+\)\s*$|^(in this meeting|invited|in the lobby|others|suggestions)\b", re.I)
+
 SEL = {
     "chat_button": ['#chat-button', 'button[data-tid="calling-toolbar-chat-button"]',
                     'button[aria-label^="Chat"]', 'button[aria-label*="Show conversation"]'],
     "people_button": ['#roster-button', 'button[data-tid="calling-toolbar-people-button"]',
                       'button[aria-label^="People"]', 'button[aria-label*="Show participants"]'],
     "roster_entry": ['[data-tid="roster-participant"]', '[data-tid*="participantRosterListItem"]',
-                     '[data-tid*="roster-item"]', '[role="tree"] [role="treeitem"]'],
+                     '[data-tid*="roster-item"]',
+                     # leaf items only: group headers ("In this meeting (2)") are treeitems with children
+                     '[role="tree"] [role="treeitem"]:not(:has([role="treeitem"]))'],
     # Shared content. The last entry is a heuristic: a big <video>/<canvas> on the stage.
     "screen_share": ['[data-stream-type="ScreenSharing"]', '[data-stream-type*="Screen"]',
                      '[data-tid*="screen-share"]', '[data-tid*="content-share"]',
@@ -100,21 +107,29 @@ TILE_NAMES_JS = r"""
   .map(t => t.getAttribute('data-tid')).filter(Boolean)
 """
 
+# Chat, per the live Teams DOM (Dec 2026): each entry is a [data-tid="chat-pane-item"]. In a
+# user message the author name and <time> sit next to (not inside) the
+# [data-tid="chat-pane-message"] body; follow-up messages from the same person omit the author,
+# so it carries over from the previous one. System notices ("X was invited") use
+# [data-tid="control-message-renderer"] and are skipped.
 CHAT_JS = r"""
 () => {
-  const pick = (root, sels) => { for (const s of sels) { const e = root.querySelector(s); if (e) return e; } return null; };
-  const msgs = document.querySelectorAll('[data-tid="chat-pane-message"], div[data-tid^="chat-pane-message"], div[data-mid]');
   const out = [];
-  for (const m of msgs) {
-    const author = pick(m, ['[data-tid="message-author-name"]', '[data-tid*="author"]', '[class*="authorName"]']);
-    const body = pick(m, ['[data-tid="messageBodyContent"]', '[id^="content-"]', '[class*="messageBody"]', 'div[dir="auto"]']);
-    const time = m.querySelector('time');
-    const text = (body || m).innerText.trim();
+  let lastAuthor = '';
+  for (const item of document.querySelectorAll('[data-tid="chat-pane-item"]')) {
+    if (item.querySelector('[data-tid="control-message-renderer"]')) continue;
+    const msg = item.querySelector('[data-tid="chat-pane-message"]');
+    if (!msg) continue;
+    const author = item.querySelector('[data-tid="message-author-name"]');
+    if (author && author.innerText.trim()) lastAuthor = author.innerText.trim();
+    const body = msg.querySelector('[id^="content-"]') || msg.querySelector('[data-tid="messageBodyContent"]');
+    const text = body ? body.innerText.trim() : '';
     if (!text) continue;
+    const time = item.querySelector('time[datetime]');
     out.push({
-      id: m.getAttribute('data-mid') || m.id || '',
-      sender: author ? author.innerText.trim() : '',
-      time: time ? (time.getAttribute('datetime') || time.innerText) : '',
+      id: msg.getAttribute('data-mid') || '',
+      sender: lastAuthor,
+      time: time ? time.getAttribute('datetime') : '',
       text: text,
     });
   }
@@ -161,6 +176,8 @@ class Capture:
         self._chat_seen: set[str] = set()
         self._people_seen: set[str] = set()
         self._last_frame: Image.Image | None = None
+        self._prev_sample: Image.Image | None = None
+        self._unsettled_since: float | None = None
         self._frame_no = 0
         self._sharing = False
         self._tasks: list[asyncio.Task] = []
@@ -281,7 +298,7 @@ class Capture:
             for el in await self.page.locator(sel).all():
                 label = (await el.get_attribute("aria-label")) or (await el.inner_text())
                 name = label.split(",")[0].split("\n")[0].strip()
-                if name:
+                if name and not ROSTER_HEADER.search(name):
                     names.append(name)
             if names:
                 break
@@ -309,9 +326,28 @@ class Capture:
             img = Image.open(io.BytesIO(png)).convert("RGB")
             if not self._sharing:
                 self._sharing = True
+                self._prev_sample = None
                 self.log.write("screen_share_start")
-            if self._changed(img):
-                self._save_frame(img)
+            self._consider(img)
+
+    def _consider(self, img: Image.Image) -> None:
+        """Keep a frame when the screen differs from the last kept frame AND has settled
+        (looks the same as the previous sample), so app switches, scrolling and slide
+        transitions don't produce a burst of half-drawn frames. A screen that never
+        settles (video, live demo) still gets a frame every UNSETTLED_MAX_S."""
+        small = self._small(img)
+        prev, self._prev_sample = self._prev_sample, small
+        now = time.time()
+        if self._last_frame is not None and self._diff(small, self._last_frame) < config.SCREEN_CHANGE_THRESHOLD:
+            self._unsettled_since = None
+            return  # same as what we already kept
+        settled = prev is not None and self._diff(small, prev) < config.SCREEN_CHANGE_THRESHOLD
+        if self._unsettled_since is None:
+            self._unsettled_since = now
+        if settled or now - self._unsettled_since >= UNSETTLED_MAX_S:
+            self._last_frame = small
+            self._unsettled_since = None
+            self._save_frame(img)
 
     async def _find_share(self):
         el = await _first_visible(self.page, SEL["screen_share"])
@@ -331,19 +367,15 @@ class Capture:
         wrapped = await loc.evaluate("v => !!v.closest('[data-stream-type][data-tid]:not([data-stream-type*=\"Screen\"])')")
         return None if wrapped else loc
 
-    def _changed(self, img: Image.Image) -> bool:
-        w, h = 192, 108  # fine enough that one new line of text on a slide registers
-        small = img.convert("L").resize((w, h))
-        if self._last_frame is None:
-            self._last_frame = small
-            return True
-        # Per-pixel tolerance ignores video-compression shimmer; the fraction catches real changes.
-        diff = ImageChops.difference(small, self._last_frame).point(lambda p: 255 if p > 32 else 0)
-        frac = diff.histogram()[255] / (w * h)
-        if frac >= config.SCREEN_CHANGE_THRESHOLD:
-            self._last_frame = small
-            return True
-        return False
+    @staticmethod
+    def _small(img: Image.Image) -> Image.Image:
+        return img.convert("L").resize((192, 108))  # fine enough that one new line of slide text registers
+
+    @staticmethod
+    def _diff(a: Image.Image, b: Image.Image) -> float:
+        """Fraction of pixels that changed. The per-pixel tolerance ignores compression shimmer."""
+        d = ImageChops.difference(a, b).point(lambda p: 255 if p > 32 else 0)
+        return d.histogram()[255] / (a.width * a.height)
 
     def _save_frame(self, img: Image.Image) -> None:
         self._frame_no += 1

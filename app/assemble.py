@@ -2,13 +2,23 @@
 
 import io
 import json
+import re
 import zipfile
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-MAX_GAP_S = 2.0        # a pause this long starts a new paragraph even for the same speaker
+from . import config
+
+SENTENCE_GAP_S = 2.0   # same speaker: a pause this long after a finished sentence starts a new paragraph
+LONG_GAP_S = 8.0       # ...and this long starts one even mid-sentence
 MAX_UTTERANCE_S = 90   # split long monologues at the next sentence end
+_SENTENCE_END = (".", "?", "!")
+_ROSTER_HEADER = re.compile(r"\(\d+\)\s*$")  # "In this meeting (2)" from older event logs
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 def ts(sec: float) -> str:
@@ -27,10 +37,13 @@ def utterances(words: list[dict]) -> list[dict]:
     cur: dict | None = None
     for w in words:
         spk = w.get("speaker")
-        start_new = (
-            cur is None or spk != cur["speaker"] or w["start"] - cur["end"] > MAX_GAP_S
-            or (w["start"] - cur["start"] > MAX_UTTERANCE_S and cur["text"].rstrip().endswith((".", "?", "!")))
-        )
+        if cur is None or spk != cur["speaker"]:
+            start_new = True
+        else:
+            gap = w["start"] - cur["end"]
+            ended = cur["text"].rstrip().endswith(_SENTENCE_END)
+            start_new = (gap > LONG_GAP_S or (ended and gap > SENTENCE_GAP_S)
+                         or (ended and w["start"] - cur["start"] > MAX_UTTERANCE_S))
         if start_new:
             cur = {"start": w["start"], "end": w["end"], "speaker": spk, "text": ""}
             out.append(cur)
@@ -56,9 +69,9 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
     for e in events:
         if e["type"] == "participant":
             seen[e["name"]].add(e["via"])
-    bot = meta.get("bot_name") or ""
+    bots = {_norm(meta.get("bot_name") or ""), _norm(config.BOT_NAME)} - {""}
     names = [n for n in sorted(set(talk) | set(seen), key=lambda n: -talk.get(n, 0))
-             if n and n not in (bot, "Unknown")]
+             if n and n != "Unknown" and _norm(n) not in bots and not _ROSTER_HEADER.search(n)]
     participants = [{"name": n, "speaking_s": round(talk.get(n, 0)), "seen_via": sorted(seen.get(n, []))}
                     for n in names]
 
