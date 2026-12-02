@@ -16,7 +16,8 @@ from tkinter import messagebox, ttk
 
 from core import config
 from desktop import recorder as rec_mod
-from desktop.process import process
+from desktop.notes import NotesEditor
+from desktop.process import finalize, process
 
 log = logging.getLogger("listen-in")
 
@@ -63,12 +64,14 @@ class App:
         self.meetings_dir.mkdir(parents=True, exist_ok=True)
         self.recorder: rec_mod.Recorder | None = None
         self.current: dict | None = None
+        self.meeting_dir: Path | None = None   # open meeting (recording, or stopped but not closed)
+        self._save_after: str | None = None
         self.last_done: Path | None = None
-        self.jobs: "queue.Queue[tuple[Path, dict]]" = queue.Queue()
+        self.jobs: "queue.Queue[tuple[str, Path, dict | None]]" = queue.Queue()
         self.status_var = tk.StringVar(value="Ready.")
 
         root.title(f"Listen-In {config.VERSION}")
-        root.minsize(420, 0)
+        root.minsize(460, 480)
         self._build()
         self._apply_model_setting()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -82,7 +85,9 @@ class App:
         f = ttk.Frame(self.root, padding=14)
         f.grid(sticky="nsew")
         self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
         f.columnconfigure(1, weight=1)
+        f.rowconfigure(6, weight=1)
 
         ttk.Label(f, text="Meeting title").grid(row=0, column=0, sticky="w")
         self.title_var = tk.StringVar()
@@ -108,11 +113,19 @@ class App:
             ttk.Radiobutton(sf, text=label, value=k, variable=self.screen_var,
                             command=self._save_screen_mode).grid(row=0, column=i, padx=(0, 8))
 
-        ttk.Label(f, textvariable=self.status_var, wraplength=400, foreground="#555").grid(
-            row=5, column=0, columnspan=3, sticky="w", pady=(10, 4))
+        nh = ttk.Frame(f)
+        nh.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(12, 2))
+        ttk.Label(nh, text="My notes", font=("Segoe UI", 10, "bold")).pack(side="left")
+        ttk.Label(nh, foreground="#777", text="   - bullet   1. list   [] to-do   # heading   Tab indent").pack(side="left")
+        self.notes = NotesEditor(f, on_change=self._notes_changed, height=9)
+        self.notes.grid(row=6, column=0, columnspan=3, sticky="nsew")
+        self.notes.set_enabled(False)
+
+        ttk.Label(f, textvariable=self.status_var, wraplength=440, foreground="#555").grid(
+            row=7, column=0, columnspan=3, sticky="w", pady=(10, 4))
 
         bf = ttk.Frame(f)
-        bf.grid(row=6, column=0, columnspan=3, sticky="ew")
+        bf.grid(row=8, column=0, columnspan=3, sticky="ew")
         self.copy_btn = ttk.Button(bf, text="Copy transcript", command=self.copy_transcript, state="disabled")
         self.copy_btn.pack(side="left")
         self.open_btn = ttk.Button(bf, text="Open folder", command=self.open_last, state="disabled")
@@ -122,10 +135,12 @@ class App:
 
     # --- recording --------------------------------------------------------------
     def toggle(self) -> None:
-        if self.recorder is None:
-            self.start()
-        else:
+        if self.recorder is not None:
             self.stop()
+        elif self.meeting_dir is not None:
+            self.close_meeting()
+        else:
+            self.start()
 
     def start(self) -> None:
         title = self.title_var.get().strip() or "Teams meeting"
@@ -145,30 +160,73 @@ class App:
         self.current = {"id": folder.name, "title": title,
                         "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         (folder / "meeting.json").write_text(json.dumps(self.current, indent=2), encoding="utf-8")
-        self.btn.configure(text="■ Stop and transcribe")
+        self.meeting_dir = folder
+        self.notes.set_markdown("")
+        self.notes.set_enabled(True)
+        self.notes.focus()
+        self.btn.configure(text="■ Stop recording")
         self.status_var.set("Recording. Remember to let people know they're being recorded.")
 
     def stop(self) -> None:
         r, meta = self.recorder, self.current
         self.recorder = self.current = None
         r.stop()
-        self.btn.configure(text="● Start recording")
+        self._save_notes()
+        self.btn.configure(text="✓ Close meeting")
         self.mic_meter["value"] = self.meet_meter["value"] = 0
-        self.jobs.put((r.out_dir, meta))
-        self.status_var.set("Stopped. Processing in the background…")
+        self.jobs.put(("process", r.out_dir, meta))
+        self.status_var.set("Stopped. Transcribing in the background. Add any last notes, then Close meeting.")
+
+    def close_meeting(self) -> None:
+        """Save the final notes and fold them into the transcript."""
+        d = self.meeting_dir
+        self._save_notes()
+        self.meeting_dir = None
+        self.notes.set_markdown("")
+        self.notes.set_enabled(False)
+        self.title_var.set("")
+        self.clock.configure(text="00:00:00")
+        self.btn.configure(text="● Start recording")
+        self.jobs.put(("finalize", d, None))
+
+    # --- notes autosave -------------------------------------------------------------
+    def _notes_changed(self) -> None:
+        if self.meeting_dir is None:
+            return
+        if self._save_after:
+            self.root.after_cancel(self._save_after)
+        self._save_after = self.root.after(800, self._save_notes)
+
+    def _save_notes(self) -> None:
+        if self._save_after:
+            self.root.after_cancel(self._save_after)
+            self._save_after = None
+        if self.meeting_dir is None:
+            return
+        try:
+            (self.meeting_dir / "notes.md").write_text(self.notes.get_markdown(), encoding="utf-8")
+        except OSError:
+            log.exception("could not save notes")
 
     # --- background processing --------------------------------------------------
     def _worker(self) -> None:
         while True:
-            out_dir, meta = self.jobs.get()
+            kind, out_dir, meta = self.jobs.get()
             say = lambda s, d=out_dir: self.root.after(0, self.status_var.set, f"{d.name}: {s}")  # noqa: E731
             try:
-                process(out_dir, meta, self.settings["me"] or "Me", on_status=say)
+                if kind == "process":
+                    process(out_dir, meta, self.settings["me"] or "Me", on_status=say)
+                elif (out_dir / "words.json").exists():  # "finalize": include the latest notes
+                    finalize(out_dir)
+                else:
+                    continue  # processing failed earlier; nothing to rebuild
                 n = len(list((out_dir / "screens").glob("*.jpg"))) if (out_dir / "screens").exists() else 0
-                say(f"Done. Transcript and {n} screen captures are in the folder (zip ready for Claude).")
+                still_open = out_dir == self.meeting_dir
+                say(f"Transcript ready ({n} screen captures)." + (
+                    " Add any last notes, then Close meeting." if still_open else " Zip ready for Claude."))
                 self.root.after(0, self._set_last, out_dir)
             except Exception as e:
-                log.exception("processing %s failed", out_dir)
+                log.exception("%s %s failed", kind, out_dir)
                 say(f"Failed: {e}")
 
     def _set_last(self, d: Path) -> None:
@@ -179,11 +237,16 @@ class App:
     def _queue_unprocessed(self) -> None:
         """Recordings left unprocessed (app closed mid-way, crash): process them now."""
         for d in sorted(self.meetings_dir.iterdir()):
-            if d.is_dir() and (d / "meeting.json").exists() and not (d / "transcript.md").exists():
+            if not (d.is_dir() and (d / "meeting.json").exists()):
+                continue
+            if not (d / "transcript.md").exists():
                 try:
-                    self.jobs.put((d, json.loads((d / "meeting.json").read_text(encoding="utf-8"))))
+                    self.jobs.put(("process", d, json.loads((d / "meeting.json").read_text(encoding="utf-8"))))
                 except ValueError:
                     pass
+            elif (d / "notes.md").exists() and (d / "words.json").exists() and \
+                    (d / "notes.md").stat().st_mtime > (d / "transcript.md").stat().st_mtime:
+                self.jobs.put(("finalize", d, None))  # notes edited after the last build
 
     def _warm_up(self) -> None:
         """Download/load the speech model now, so the first meeting doesn't wait for it."""
@@ -198,7 +261,7 @@ class App:
             self.root.after(0, self._status_if_idle, f"Couldn't load the speech model yet: {e}")
 
     def _status_if_idle(self, s: str) -> None:
-        if self.recorder is None and self.jobs.empty():
+        if self.recorder is None and self.meeting_dir is None and self.jobs.empty():
             self.status_var.set(s)
 
     # --- misc -------------------------------------------------------------------------
@@ -283,6 +346,7 @@ class App:
                                        "The recording will be transcribed next time you open Listen-In."):
                 return
             self.recorder.stop()
+        self._save_notes()
         self.root.destroy()
 
 

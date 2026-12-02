@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import zipfile
 from collections import defaultdict
 from datetime import datetime
@@ -48,7 +49,8 @@ def utterances(words: list[dict]) -> list[dict]:
 
 
 def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
-          speaker_method: str, language: str) -> None:
+          speaker_method: str, language: str, notes: str = "") -> None:
+    """notes: Markdown typed by the user during/after the meeting (may be empty)."""
     utts = utterances(words)
     screens = [e for e in events if e["type"] == "screen" and (out_dir / e["file"]).exists()]
 
@@ -79,8 +81,15 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
           "`[HH:MM:SS]` from the start of the recording. How speakers were labeled is listed "
           "under *Speaker labels* above; `Speaker N` is a voice whose name isn't known, and "
           "attribution can be wrong when people talk over each other. `[SCREEN]` lines mark a "
-          "change on screen and name the image file showing it.",
+          "change on screen and name the image file showing it."
+          + (" *My notes* were typed by the person who recorded the meeting, during or right after "
+             "it; treat them as their own account." if notes.strip() else ""),
           ""]
+
+    if notes.strip():
+        # the user's own headings sit under "## My notes": "# x" -> "### x"
+        nested = re.sub(r"^(#{1,4}) ", r"##\1 ", notes.strip(), flags=re.MULTILINE)
+        md += ["## My notes", "", nested, ""]
 
     if participants:
         md += ["## Speakers", ""]
@@ -88,6 +97,8 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
         md.append("")
 
     md += ["## Transcript", ""]
+    if not utts:
+        md += ["*(No speech was recorded.)*", ""]
     for kind, t, e in timeline:
         if kind == "speech":
             who = e.get("speaker")
@@ -104,15 +115,16 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
         "speakers": participants,
         "utterances": utts,
         "screens": [{"t": e["t"], "file": e["file"]} for e in screens],
+        "notes": notes.strip(),
     }
     (out_dir / "transcript.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def bundle(out_dir: Path, name: str) -> bytes:
-    """Zip of transcript.md, transcript.json and screens/ — what you hand to Claude."""
+    """Zip of transcript.md, transcript.json, notes.md and screens/ — what you hand to Claude."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in ("transcript.md", "transcript.json"):
+        for f in ("transcript.md", "transcript.json", "notes.md"):
             if (out_dir / f).exists():
                 z.write(out_dir / f, f"{name}/{f}")
         for img in sorted((out_dir / "screens").glob("*.jpg")) if (out_dir / "screens").exists() else []:

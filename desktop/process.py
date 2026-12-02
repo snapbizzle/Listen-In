@@ -12,6 +12,7 @@ mic (echo, background noise) is left out, so the others' voices come only from t
 digital track. The same "you're talking" mask decides which words are yours.
 """
 
+import json
 import logging
 from pathlib import Path
 
@@ -166,41 +167,63 @@ def label_words(words: list[dict], mask: np.ndarray, me: str, voice: list[diariz
     return words
 
 
+def _has_notes(out_dir: Path) -> bool:
+    p = out_dir / "notes.md"
+    return p.exists() and p.read_text(encoding="utf-8").strip() != ""
+
+
 def process(out_dir: Path, meta: dict, me: str, on_status=lambda s: None) -> Path:
-    """Returns the path of the bundle zip."""
+    """Transcribe and label the recording, then write the transcript bundle. Returns the zip path.
+
+    The labeled words are kept in words.json, so finalize() can rebuild the transcript later
+    (e.g. with notes typed after the meeting) without transcribing again."""
     mic = load_pcm(out_dir / "mic.pcm") if (out_dir / "mic.pcm").exists() else np.zeros(0, np.float32)
     meeting = load_pcm(out_dir / "meeting.pcm") if (out_dir / "meeting.pcm").exists() else np.zeros(0, np.float32)
     n = max(len(mic), len(meeting))
     mic, meeting = np.pad(mic, (0, n - len(mic))), np.pad(meeting, (0, n - len(meeting)))
-    if n < SR * 2:
-        raise RuntimeError("the recording is empty (no audio from either device)")
     meta["duration_s"] = n / SR
+    words, language, method = [], "", "none (no speech recorded)"
 
-    lag, strength = echo_lag(mic, meeting)
-    mic = align(mic, lag)
-    mask, coupling = you_mask(mic, meeting)
-    log.info("%s: mic/meeting offset %+d ms (echo correlation %.2f), echo coupling %.3f (%s), "
-             "you talking %.0f%% of the time", out_dir.name, 1000 * lag // SR, strength, coupling,
-             "laptop speakers?" if coupling > 0.05 else "headset or quiet speakers", 100 * float(mask.mean()))
+    if n < SR * 2:
+        if not _has_notes(out_dir):
+            raise RuntimeError("the recording is empty (no audio from either device)")
+    else:
+        lag, strength = echo_lag(mic, meeting)
+        mic = align(mic, lag)
+        mask, coupling = you_mask(mic, meeting)
+        log.info("%s: mic/meeting offset %+d ms (echo correlation %.2f), echo coupling %.3f (%s), "
+                 "you talking %.0f%% of the time", out_dir.name, 1000 * lag // SR, strength, coupling,
+                 "laptop speakers?" if coupling > 0.05 else "headset or quiet speakers", 100 * float(mask.mean()))
 
-    on_status("Transcribing…")
-    words, language = transcribe(clean_mix(mic, meeting, mask))
-    if not words:
-        raise RuntimeError("no speech was detected in the recording")
+        on_status("Transcribing…")
+        words, language = transcribe(clean_mix(mic, meeting, mask))
+        if not words and not _has_notes(out_dir):
+            raise RuntimeError("no speech was detected in the recording")
 
-    on_status("Telling voices apart…")
-    try:
-        voice = diarize.voice_turns(meeting) if float(np.sqrt(np.mean(meeting ** 2))) > 0.001 else []
-    except Exception:
-        log.exception("voice clustering failed; continuing without it")
-        voice = []
-    words = label_words(words, mask, me, voice)
-    method = (f"`{me}` = speech on this computer's microphone; other voices grouped by voice "
-              f"clustering as Speaker 1, 2, … (names unknown)" if voice else
-              f"`{me}` = speech on this computer's microphone; everyone else = Others")
+        if words:
+            on_status("Telling voices apart…")
+            try:
+                voice = diarize.voice_turns(meeting) if float(np.sqrt(np.mean(meeting ** 2))) > 0.001 else []
+            except Exception:
+                log.exception("voice clustering failed; continuing without it")
+                voice = []
+            words = label_words(words, mask, me, voice)
+            method = (f"`{me}` = speech on this computer's microphone; other voices grouped by voice "
+                      f"clustering as Speaker 1, 2, … (names unknown)" if voice else
+                      f"`{me}` = speech on this computer's microphone; everyone else = Others")
 
+    (out_dir / "words.json").write_text(json.dumps(
+        {"words": words, "language": language, "method": method, "meta": meta}), encoding="utf-8")
     on_status("Writing transcript…")
-    assemble.build(out_dir, meta, words, assemble.load_events(out_dir), method, language)
+    return finalize(out_dir)
+
+
+def finalize(out_dir: Path) -> Path:
+    """(Re)build transcript.md/.json and the zip from words.json, screens and the latest notes."""
+    saved = json.loads((out_dir / "words.json").read_text(encoding="utf-8"))
+    notes = (out_dir / "notes.md").read_text(encoding="utf-8") if (out_dir / "notes.md").exists() else ""
+    assemble.build(out_dir, saved["meta"], saved["words"], assemble.load_events(out_dir),
+                   saved["method"], saved["language"], notes=notes)
     zip_path = out_dir / f"{out_dir.name}.zip"
     zip_path.write_bytes(assemble.bundle(out_dir, out_dir.name))
     return zip_path

@@ -74,11 +74,15 @@ def selftest(data: Path) -> int:
         n = (d / "meeting.pcm").stat().st_size // 2
         (d / "mic.pcm").write_bytes(np.zeros(n, np.int16).tobytes())
         (d / "events.jsonl").write_text("")
+        from desktop.notes import to_markdown
+        (d / "notes.md").write_text(to_markdown("• self-test note\n☐ a to-do"), encoding="utf-8")
         meta = {"id": "selftest", "title": "Self-test", "source": "local", "started_at": None}
         process(d, meta, "Me")
         text = (d / "transcript.json").read_text(encoding="utf-8")
         utts = json.loads(text)["utterances"]
         assert utts, "no speech recognized"
+        md = (d / "transcript.md").read_text(encoding="utf-8")
+        assert "## My notes" in md and "- [ ] a to-do" in md, "notes missing from the transcript"
         return f"model={config.WHISPER_MODEL}: " + " | ".join(f"{u['speaker']}: {u['text']}" for u in utts)[:300]
 
     check("imports", imports)

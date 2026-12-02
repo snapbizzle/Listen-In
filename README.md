@@ -5,7 +5,8 @@ laptop, and turns it into a clean, speaker-labeled transcript with screen captur
 to drop into Claude (or anything else) to summarize.
 
 Nothing joins the meeting: no bot, no server, no account. Press **Start recording** when the
-meeting starts and **Stop** when it ends.
+meeting starts, type notes as you go if you like, press **Stop recording** when it ends, add any
+last notes, then **Close meeting**.
 
 ## What you get per meeting
 
@@ -14,6 +15,7 @@ Listen-In data/meetings/2026-12-02_1400_Weekly-sync/
 ├── 2026-12-02_1400_Weekly-sync.zip   ← drag this (or the files below) into Claude
 ├── transcript.md
 ├── transcript.json
+├── notes.md                          ← what you typed in the notes box
 └── screens/
     ├── 001_00-12-30.jpg
     └── 002_00-14-05.jpg
@@ -32,6 +34,12 @@ Listen-In data/meetings/2026-12-02_1400_Weekly-sync/
 | Screen captures | 2 (in `screens/`) |
 
 > **About this transcript.** It was generated automatically. … (tells Claude how to read it)
+
+## My notes
+
+### Budget
+- Q3 roughly 100k over plan, mostly the conference booth
+- [ ] Bob: breakdown by Friday
 
 ## Speakers
 - **Bryce**: spoke 16m 2s
@@ -75,7 +83,24 @@ that the app is unrecognized (it isn't code-signed): **More info → Run anyway*
 5. **Who said what.** Words spoken while the microphone was "open" are yours (by the name you
    set). Everyone else is grouped by voice with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
    as Speaker 1, 2…, since their names aren't available locally.
-6. **Assemble** speech and screen changes into one timeline, plus a zip for Claude.
+6. **Assemble** your notes, speech and screen changes into one transcript, plus a zip for Claude.
+
+## The notes box
+
+Opens when you start a meeting and stays open after you stop recording, until you click
+**Close meeting**, so you can jot things down during the call and add more right after. It saves
+as you type. Shortcuts at the start of a line:
+
+| Type | You get |
+|---|---|
+| `- ` or `* ` | a bullet (Enter continues the list; Enter on an empty bullet ends it) |
+| Tab / Shift+Tab on a list line | nest / un-nest it |
+| `1. ` | a numbered list that keeps counting |
+| `[] ` | a to-do box; click it to tick it |
+| `# ` | a heading |
+| Backspace right after a bullet | back to plain text |
+
+Each line you type becomes its own paragraph in the transcript, and lists stay together.
 
 Everything runs on the laptop. The only network use is downloading the speech and voice models
 on first run (about 0.5 GB).

@@ -15,7 +15,7 @@ for pkg in ("faster_whisper", "ctranslate2", "sherpa_onnx", "soundcard", "onnxru
     hiddenimports += h
 hiddenimports += [
     "core", "core.config", "core.audio", "core.assemble", "core.diarize", "core.timeline", "core.transcribe",
-    "desktop", "desktop.gui", "desktop.process", "desktop.recorder", "desktop.selftest",
+    "desktop", "desktop.gui", "desktop.notes", "desktop.process", "desktop.recorder", "desktop.selftest",
 ]
 
 a = Analysis(

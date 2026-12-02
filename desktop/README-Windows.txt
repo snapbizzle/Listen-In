@@ -20,11 +20,23 @@ Recording a meeting
 -------------------
 1. Type a title, press "Start recording". Let people know they're being recorded.
 2. Check both meters move: "Your mic" when you talk, "Meeting audio" when others do.
-3. Press "Stop and transcribe" when the meeting ends. Processing runs in the
+3. Type notes in "My notes" whenever you like (shortcuts below).
+4. Press "Stop recording" when the meeting ends. The transcript is made in the
    background: about 5-15 minutes per hour of meeting with the default
-   "small" speech model, depending on the laptop.
-4. When it says Done: "Copy transcript" to paste into Claude, or "Open folder"
-   and drag the .zip (or transcript.md plus the screens folder) into Claude.
+   "small" speech model, depending on the laptop. Meanwhile, add any last
+   notes, then press "Close meeting".
+5. When it says the transcript is ready: "Copy transcript" to paste into
+   Claude, or "Open folder" and drag the .zip into Claude.
+
+Notes shortcuts (at the start of a line)
+----------------------------------------
+  - or * then space   bullet (Enter continues; Enter on an empty bullet ends it)
+  Tab / Shift+Tab     nest / un-nest a list line
+  1. then space       numbered list that keeps counting
+  [] then space       to-do box; click the box to tick it
+  # then space        heading
+  Backspace right after a bullet turns it back into plain text.
+Your notes go at the top of the transcript, under "My notes".
 
 Sound quality and echo
 ----------------------
