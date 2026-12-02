@@ -57,10 +57,11 @@ Listen-In data/meetings/2026-12-02_1400_Weekly-sync/
 
 ## Get it
 
-Download `Listen-In-windows.zip` from the latest build (GitHub → Actions → *Windows app* →
-the newest run → Artifacts), unzip it somewhere you can write to (Documents, Desktop), and run
-`Listen-In.exe`. `README.txt` inside the folder covers first-run setup. Windows may warn
-that the app is unrecognized (it isn't code-signed): **More info → Run anyway**.
+Download **Listen-In-windows.zip** from the
+[latest build](https://github.com/snapbizzle/Listen-In/releases/tag/desktop-latest), unzip it
+somewhere you can write to (Documents, Desktop), and run `Listen-In.exe`. `README.txt` inside the
+folder covers first-run setup. Windows may warn that the app is unrecognized (it isn't
+code-signed): **More info → Run anyway**.
 
 ## How it works
 
@@ -131,4 +132,4 @@ Layout: `core/` (transcription, voice clustering, transcript assembly, screen-fr
 app on Windows, runs the packaged app's self-test on Windows text-to-speech audio, and uploads
 the zip.
 
-The older bot/server version (a bot that joins meetings by itself) is on the `main` branch.
+The older bot/server version (a bot that joins meetings by itself) is kept on the `legacy-bot` branch.
