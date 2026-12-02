@@ -81,10 +81,28 @@ def selftest(data: Path) -> int:
         assert utts, "no speech recognized"
         return f"model={config.WHISPER_MODEL}: " + " | ".join(f"{u['speaker']}: {u['text']}" for u in utts)[:300]
 
+    def browser():
+        """The sign-in helper drives the installed Edge/Chrome through Playwright's bundled driver."""
+        import asyncio
+        from playwright.async_api import async_playwright
+        from desktop.bot_signin import _launch
+
+        async def go():
+            async with async_playwright() as pw:
+                b = await _launch(pw)
+                page = await b.new_page()
+                await page.set_content("<title>ok</title>")
+                title = await page.title()
+                version = b.version
+                await b.close()
+                return f"{version}, page title {title!r}"
+        return asyncio.run(go())
+
     check("imports", imports)
     check("audio devices", audio_devices)
     check("screen grab", screen)
     check("window", window)
+    check("browser for bot sign-in", browser)
     check("transcribe + diarize + assemble", pipeline)
 
     report = "\n".join(lines) + f"\n{'OK' if ok else 'FAILED'}\n"

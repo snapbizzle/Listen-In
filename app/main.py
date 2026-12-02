@@ -3,6 +3,7 @@
 Auth: every request needs the API key, as an `X-API-Key` header or `?key=` (handy for downloads).
 """
 
+import json
 import logging
 import re
 import secrets
@@ -15,7 +16,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, field_validator
 
-from . import assemble, config, db, pipeline
+from . import assemble, config, db, pipeline, teams_session
 from .audio import convert_to_pcm
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -49,6 +50,7 @@ class NewMeeting(BaseModel):
     title: str | None = None
     bot_name: str | None = None
     join_at: datetime | None = None  # ISO 8601 with timezone; omit to join now
+    as_guest: bool = False           # ignore the saved sign-in and join as an anonymous guest
 
     @field_validator("url")
     @classmethod
@@ -89,7 +91,9 @@ def index() -> str:
 @app.post("/meetings", dependencies=[Depends(auth)])
 async def create_meeting(body: NewMeeting) -> dict:
     join_at = body.join_at.astimezone(timezone.utc).isoformat(timespec="seconds") if body.join_at else None
-    m = db.create("teams", title=body.title, url=body.url, bot_name=body.bot_name, join_at=join_at)
+    join_as = "account" if teams_session.available() and not body.as_guest else "guest"
+    m = db.create("teams", title=body.title, url=body.url, bot_name=body.bot_name, join_at=join_at,
+                  join_as=join_as)
     pipeline.start_teams(m)
     return _public(m)
 
@@ -184,6 +188,33 @@ def meeting_file(mid: str, path: str) -> FileResponse:
     if not p.is_relative_to(root) or not p.is_file() or p.suffix not in (".jpg", ".png", ".html"):
         raise HTTPException(404, "no such file")
     return FileResponse(p)
+
+
+@app.get("/bot/session", dependencies=[Depends(auth)])
+def session_info() -> dict:
+    """Whether the bot has a saved Teams sign-in, and for which account."""
+    return teams_session.info()
+
+
+@app.put("/bot/session", dependencies=[Depends(auth)])
+async def session_upload(request: Request) -> dict:
+    """Upload the sign-in saved by the desktop app ("Sign in for the bot"). JSON body."""
+    body = await request.body()
+    if len(body) > 20_000_000:
+        raise HTTPException(413, "session file too large")
+    try:
+        state = teams_session.validate(json.loads(body))
+    except (ValueError, teams_session.InvalidSession) as e:
+        raise HTTPException(400, f"not a usable Teams sign-in: {e}")
+    teams_session.save(state)
+    log.info("saved Teams sign-in for %s", (teams_session.account(state) or {}).get("username"))
+    return teams_session.info()
+
+
+@app.delete("/bot/session", dependencies=[Depends(auth)])
+def session_remove() -> dict:
+    teams_session.remove()
+    return {"present": False}
 
 
 @app.delete("/meetings/{mid}", dependencies=[Depends(auth)])

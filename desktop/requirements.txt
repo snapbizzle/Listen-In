@@ -5,3 +5,4 @@ pillow==13.0.0
 soundcard==0.4.6
 mss==10.2.0
 sherpa-onnx==2.0.3
+playwright==1.65.2  # drives your installed Edge/Chrome for 'Sign in for the bot' (no browser download)

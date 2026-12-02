@@ -71,12 +71,14 @@ async def _run_teams(m: dict) -> None:
         try:
             pcm, reason = await run_bot(
                 mid, m["url"], m["bot_name"] or config.BOT_NAME, meeting_dir(mid), stop_ev,
-                on_status=lambda s: db.update(mid, status=s), on_recording=on_recording)
+                on_status=lambda s: db.update(mid, status=s), on_recording=on_recording,
+                use_session=m.get("join_as") == "account",
+                on_note=lambda note: db.update(mid, join_as="guest", note=note))
         except JoinError as e:
             db.update(mid, status="failed", error=str(e), ended_at=db.now())
             return
         log.info("meeting %s: left because: %s", mid, reason)
-        db.update(mid, ended_at=db.now(), error=None)
+        db.update(mid, ended_at=db.now())
     except Exception as e:
         log.exception("meeting %s: bot crashed", mid)
         db.update(mid, status="failed", error=f"bot error: {e}", ended_at=db.now())

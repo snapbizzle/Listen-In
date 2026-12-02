@@ -41,3 +41,18 @@ Everything lives in the "Listen-In data" folder next to Listen-In.exe:
   models\                    downloaded speech/voice models
   listen-in.log              send this along if something goes wrong
 If you close the app mid-recording, the recording is transcribed next time.
+
+Bot sign-in (only if you also run the Listen-In bot server)
+------------------------------------------------------------
+Lets the bot join meetings signed in as you instead of as a guest.
+1. Settings -> enter your server address (https://...) and its API key.
+2. Click "Sign in for the bot...". Microsoft Edge opens with a fresh, empty
+   profile (your normal Edge profile isn't touched). Sign in to Teams there,
+   MFA included. The window closes itself once you're signed in, and the
+   sign-in is sent to your server.
+3. The server's web page then shows "The bot joins signed in as ...".
+The saved sign-in works like a password for your Teams account until
+Microsoft expires it (usually weeks to months). When it expires, the bot joins
+as a guest and the meeting shows a note: just sign in again. To revoke it,
+press "Remove" on the server page, or sign out of all sessions from your
+Microsoft account's security settings.

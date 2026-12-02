@@ -15,6 +15,8 @@ def _float(name: str, default: float) -> float:
 API_KEY = os.environ.get("API_KEY", "")
 DATA_DIR = Path(os.environ.get("DATA_DIR", "./data")).resolve()
 DB_PATH = DATA_DIR / "notetaker.db"
+# The bot's saved Teams sign-in (see app/teams_session.py). Never served over HTTP.
+TEAMS_SESSION_PATH = DATA_DIR / "secrets" / "teams-session.json"
 
 # Bot
 BOT_NAME = os.environ.get("BOT_NAME", "Notetaker")

@@ -45,6 +45,7 @@
       <div><label for="title">Title (optional)</label><input id="title"></div>
       <div><label for="when">Join at (optional, your local time)</label><input id="when" type="datetime-local"></div>
     </div>
+    <label id="guestwrap" style="display:none;margin-top:10px;color:var(--fg)"><input type="checkbox" id="guest" style="width:auto;margin-right:6px">Join as a guest instead of signed in</label>
     <button class="primary" onclick="send()">Send bot</button>
     <div class="err" id="formerr"></div>
     <details style="margin-top:12px"><summary>Or upload a recording</summary>
@@ -54,13 +55,23 @@
   </div>
 
   <div class="card"><div id="list">Loading…</div></div>
+
+  <div class="card">
+    <div class="t">Bot sign-in</div>
+    <div class="meta" id="session">…</div>
+    <div class="actions">
+      <label class="btn" style="cursor:pointer">Upload sign-in file<input type="file" id="sessfile" accept=".json,application/json" style="display:none" onchange="uploadSession()"></label>
+      <button id="sessremove" onclick="removeSession()" style="display:none">Remove</button>
+    </div>
+    <div class="meta" style="margin-top:8px">Create the sign-in with the desktop app: Settings → <b>Sign in for the bot…</b>. With the server address and API key entered there, it uploads automatically. The file works like a password for your Teams account.</div>
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 let KEY = '';
 try { KEY = localStorage.getItem('nt_key') || ''; } catch {}
 $('key').value = KEY;
-$('key').addEventListener('change', e => { KEY = e.target.value; try { localStorage.setItem('nt_key', KEY); } catch {} refresh(); });
+$('key').addEventListener('change', e => { KEY = e.target.value; try { localStorage.setItem('nt_key', KEY); } catch {} refresh(); refreshSession(); });
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'X-API-Key': KEY, ...(opts.headers || {}) } });
@@ -73,6 +84,7 @@ async function send() {
   const body = { url: $('url').value.trim() };
   if ($('title').value.trim()) body.title = $('title').value.trim();
   if ($('when').value) body.join_at = new Date($('when').value).toISOString();
+  if ($('guest').checked) body.as_guest = true;
   try {
     await api('/meetings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     $('url').value = $('title').value = $('when').value = '';
@@ -114,7 +126,8 @@ async function refresh() {
   if (!ms.length) { $('list').textContent = 'No meetings yet.'; return; }
   $('list').innerHTML = ms.map(m => {
     const when = new Date((m.started_at || m.join_at || m.created_at)).toLocaleString();
-    const meta = [when, fmtDur(m.duration_s), m.screens ? `${m.screens} screens` : ''].filter(Boolean).join(' · ');
+    const meta = [when, fmtDur(m.duration_s), m.screens ? `${m.screens} screens` : '',
+                  m.join_as === 'account' ? 'signed in' : m.join_as === 'guest' ? 'as guest' : ''].filter(Boolean).join(' · ');
     const b = [];
     if (m.live) b.push(`<button onclick="act('${m.id}','stop')">${m.status === 'scheduled' ? 'Cancel' : 'Stop & leave'}</button>`);
     if (m.has_transcript) {
@@ -130,10 +143,39 @@ async function refresh() {
         <span class="st ${esc(m.status)}">${esc(m.status.replace('_', ' '))}</span></div>
       <div class="meta">${esc(meta)}</div>
       ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}
+      ${m.note ? `<div class="meta">${esc(m.note)}</div>` : ''}
       <div class="actions">${b.join('')}</div></div>`;
   }).join('');
 }
+async function refreshSession() {
+  try {
+    const s = await (await api('/bot/session')).json();
+    if (s.present) {
+      const who = s.account ? `${s.account.name} (${s.account.username})` : 'an unknown account';
+      $('session').textContent = `The bot joins signed in as ${who}. Saved ${new Date(s.saved_at).toLocaleString()}.`;
+    } else {
+      $('session').textContent = 'Not signed in: the bot joins meetings as a guest.';
+    }
+    $('sessremove').style.display = s.present ? '' : 'none';
+    $('guestwrap').style.display = s.present ? '' : 'none';
+  } catch (e) { $('session').textContent = e.message; }
+}
+
+async function uploadSession() {
+  const f = $('sessfile').files[0]; if (!f) return;
+  try { await api('/bot/session', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: await f.text() }); }
+  catch (e) { alert(e.message); }
+  $('sessfile').value = ''; refreshSession();
+}
+
+async function removeSession() {
+  if (!confirm('Remove the saved Teams sign-in? The bot will join as a guest.')) return;
+  try { await api('/bot/session', { method: 'DELETE' }); } catch (e) { alert(e.message); }
+  refreshSession();
+}
+
 refresh();
+refreshSession();
 setInterval(refresh, 5000);
 </script>
 </body>

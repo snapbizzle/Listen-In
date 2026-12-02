@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     created_at  TEXT NOT NULL,
     started_at  TEXT,                   -- recording start (UTC)
     ended_at    TEXT,
-    duration_s  REAL
+    duration_s  REAL,
+    join_as     TEXT,                   -- 'account' (saved sign-in) or 'guest'
+    note        TEXT                    -- informational, e.g. "joined as guest: sign-in expired"
 );
 """
 
@@ -38,16 +40,21 @@ def _conn() -> sqlite3.Connection:
 def init() -> None:
     with _conn() as c:
         c.executescript(_SCHEMA)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(meetings)")}
+        for col in ("join_as", "note"):  # databases created before sign-in support
+            if col not in cols:
+                c.execute(f"ALTER TABLE meetings ADD COLUMN {col} TEXT")
 
 
 def create(source: str, title: str | None = None, url: str | None = None,
-           bot_name: str | None = None, join_at: str | None = None) -> dict[str, Any]:
+           bot_name: str | None = None, join_at: str | None = None,
+           join_as: str | None = None) -> dict[str, Any]:
     mid = uuid.uuid4().hex[:12]
     with _conn() as c:
         c.execute(
-            "INSERT INTO meetings (id, source, title, url, bot_name, join_at, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (mid, source, title, url, bot_name, join_at, "queued", now()),
+            "INSERT INTO meetings (id, source, title, url, bot_name, join_at, status, created_at, join_as)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, source, title, url, bot_name, join_at, "queued", now(), join_as),
         )
     return get(mid)
 

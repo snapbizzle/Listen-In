@@ -131,13 +131,30 @@ lobby when it shows up as a guest. When the meeting ends, the status goes
 You can also **upload a recording** (any audio or video file) to get a transcript. It gets voice
 clustering but no names, chat or screens.
 
+### Joining signed in as you
+
+By default the bot joins as an anonymous guest. To have it join signed in with your Teams
+account (no name prompt, and as an org member it can skip the lobby where your settings allow):
+
+1. In the desktop app: **Settings** → enter this server's address and API key → **Sign in for the
+   bot…**. Edge opens with a fresh profile; sign in to Teams normally (MFA included).
+2. The session is uploaded to `PUT /bot/session` and stored in `data/secrets/` (mode 600, never
+   served back). The web page shows which account the bot uses, with a **Remove** button.
+3. New meetings join signed in unless you tick **Join as a guest**. After each meeting the bot
+   saves Teams' refreshed tokens, which keeps the sign-in alive longer. If it has expired, the bot
+   joins as a guest and the meeting shows a note to sign in again.
+
+The session works like a password for your account: only upload it to a server you control,
+over HTTPS. Signing in doesn't hide that the bot is automated. If Teams' bot detection flags it,
+the lobby label still applies (see *Things to know* below).
+
 ### API
 
 All requests need the `X-API-Key` header (or a `?key=` query parameter).
 
 | Method & path | What it does |
 |---|---|
-| `POST /meetings` `{"url", "title"?, "bot_name"?, "join_at"?}` | Send the bot (`join_at`: ISO 8601 with timezone) |
+| `POST /meetings` `{"url", "title"?, "bot_name"?, "join_at"?, "as_guest"?}` | Send the bot (`join_at`: ISO 8601 with timezone) |
 | `POST /meetings/upload` (multipart `file`, `title`) | Transcribe an existing recording |
 | `GET /meetings` · `GET /meetings/{id}` | List / status |
 | `POST /meetings/{id}/stop` | Make the bot leave now (or cancel a scheduled join) |
@@ -145,6 +162,7 @@ All requests need the `X-API-Key` header (or a `?key=` query parameter).
 | `GET /meetings/{id}/transcript.md` · `transcript.json` · `bundle.zip` | Results |
 | `GET /meetings/{id}/files/screens/…` · `files/debug/…` | Screenshots and debug captures |
 | `DELETE /meetings/{id}` | Delete the meeting and all its files |
+| `GET` · `PUT` · `DELETE /bot/session` | The bot's saved Teams sign-in: status / upload (JSON) / remove |
 
 ```bash
 curl -H "X-API-Key: $KEY" -H 'content-type: application/json' \
@@ -179,8 +197,15 @@ All selectors are in two tables: `SELECTORS` in `app/teams_bot.py` (join flow) a
 
 Things to know:
 
-- **Your org's Teams policies decide whether a bot can join.** It joins as an anonymous guest. If
-  the organizer's tenant blocks anonymous join, it can't get in, and some tenants hide chat from guests.
+- **Your org's Teams policies decide whether a bot can join.** Unless signed in, it joins as an
+  anonymous guest. If the organizer's tenant blocks anonymous join, it can't get in, and some tenants
+  hide chat from guests.
+- **Teams flags external bots.** Detected bots wait in the lobby, labeled as an unverified bot, and
+  the organizer must confirm admitting them, whatever the lobby settings. For meetings you organize,
+  an admin can turn this off for you: Teams admin center → Meetings → Meeting policies →
+  *Manage external bots and their access to meetings* → **Do not detect bots**
+  ([Microsoft's docs](https://learn.microsoft.com/microsoftteams/manage-external-bots)).
+  If you attend the meeting yourself, the desktop app avoids the question entirely.
 - **Tell people they're being recorded.** The bot shows up as a guest named "Notetaker"
   (change it with `BOT_NAME`). Recording laws vary, and many require everyone's consent.
 - Speaker labels can be wrong during crosstalk, and Whisper mishears names and jargon. The

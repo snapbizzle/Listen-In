@@ -23,7 +23,8 @@ log = logging.getLogger("listen-in")
 WHISPER_MODELS = ["small", "medium", "large-v3", "base"]
 SCREEN_MODES = {"teams": "Teams window", "screen": "Whole screen", "off": "Off"}
 DEFAULTS = {"me": "Me", "whisper_model": "small", "mic": "", "speaker": "",
-            "screen_mode": "teams", "screen_interval_s": 3.0}
+            "screen_mode": "teams", "screen_interval_s": 3.0,
+            "server_url": "", "server_key": ""}  # the Listen-In bot server, for "Sign in for the bot"
 
 
 class Settings(dict):
@@ -264,17 +265,88 @@ class App:
             "“small” is fast on most laptops; “medium” and “large-v3” are more accurate but much slower."
         )).grid(row=len(rows), column=0, columnspan=2, sticky="w", pady=(8, 0))
 
+        # --- the bot server (optional) ---
+        r0 = len(rows) + 1
+        ttk.Separator(f).grid(row=r0, column=0, columnspan=2, sticky="ew", pady=12)
+        ttk.Label(f, text="Bot server (optional)", font=("Segoe UI", 10, "bold")).grid(
+            row=r0 + 1, column=0, columnspan=2, sticky="w")
+        server = tk.StringVar(value=self.settings["server_url"])
+        key = tk.StringVar(value=self.settings["server_key"])
+        ttk.Label(f, text="Server address").grid(row=r0 + 2, column=0, sticky="w", pady=3)
+        ttk.Entry(f, textvariable=server, width=36).grid(row=r0 + 2, column=1, sticky="ew", pady=3)
+        ttk.Label(f, text="API key").grid(row=r0 + 3, column=0, sticky="w", pady=3)
+        ttk.Entry(f, textvariable=key, show="•", width=36).grid(row=r0 + 3, column=1, sticky="ew", pady=3)
+        ttk.Button(f, text="Sign in for the bot…", command=lambda: self.bot_sign_in(
+            win, server.get().strip(), key.get().strip())).grid(row=r0 + 4, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(f, foreground="#555", wraplength=380, text=(
+            "Lets the bot join meetings signed in as you. Opens Edge with a fresh profile; you sign in to "
+            "Teams there and the session is sent to the server. It works like a password, so only use a "
+            "server you control (https://)."
+        )).grid(row=r0 + 5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        rows_end = r0 + 6
+
         def save():
             self.settings.update({
                 "me": me.get().strip() or "Me", "whisper_model": model.get(),
                 "mic": "" if mic.get().startswith("(") else mic.get(),
                 "speaker": "" if spk.get().startswith("(") else spk.get(),
+                "server_url": server.get().strip(), "server_key": key.get().strip(),
             })
             self.settings.save()
             self._apply_model_setting()
             win.destroy()
 
-        ttk.Button(f, text="Save", command=save).grid(row=len(rows) + 1, column=1, sticky="e", pady=(12, 0))
+        ttk.Button(f, text="Save", command=save).grid(row=rows_end, column=1, sticky="e", pady=(12, 0))
+
+    def bot_sign_in(self, parent, server: str, key: str) -> None:
+        """Run the sign-in in a background thread with a small progress dialog."""
+        import asyncio
+        from desktop import bot_signin
+        if server:
+            self.settings.update({"server_url": server, "server_key": key})
+            self.settings.save()
+        dlg = tk.Toplevel(parent)
+        dlg.title("Sign in for the bot")
+        dlg.transient(parent)
+        f = ttk.Frame(dlg, padding=14)
+        f.grid()
+        msg = tk.StringVar(value="Opening a browser…")
+        ttk.Label(f, textvariable=msg, wraplength=360).grid(row=0, column=0, columnspan=2, sticky="w")
+        done, cancel = threading.Event(), threading.Event()
+        btn_done = ttk.Button(f, text="I'm signed in", command=done.set)
+        btn_done.grid(row=1, column=0, sticky="w", pady=(10, 0))
+        btn_cancel = ttk.Button(f, text="Cancel", command=lambda: (cancel.set(), dlg.destroy()))
+        btn_cancel.grid(row=1, column=1, sticky="e", pady=(10, 0))
+        say = lambda s: self.root.after(0, msg.set, s)  # noqa: E731
+
+        def finish(text: str) -> None:
+            if dlg.winfo_exists():
+                msg.set(text)
+                btn_done.grid_remove()
+                btn_cancel.configure(text="Close", command=dlg.destroy)
+
+        def work():
+            try:
+                state = asyncio.run(bot_signin.sign_in(on_status=say, done=done, cancel=cancel))
+                who = (bot_signin.teams_session.account(state) or {}).get("username", "your account")
+                if server:
+                    say("Sending the sign-in to your server…")
+                    info = bot_signin.upload(state, server, key)
+                    acct = (info.get("account") or {}).get("username", who)
+                    text = f"Done. The bot will join meetings signed in as {acct}."
+                else:
+                    dest = bot_signin.save_locally(state, config.DATA_DIR / "bot-sign-in.json")
+                    text = (f"Signed in as {who}. No server address is set, so the sign-in was saved to "
+                            f"{dest}. Upload it on the server's web page (Bot sign-in), then delete this "
+                            "file: it works like a password.")
+                self.root.after(0, finish, text)
+            except bot_signin.Cancelled:
+                self.root.after(0, finish, "Cancelled. Nothing was saved.")
+            except Exception as e:
+                log.exception("bot sign-in failed")
+                self.root.after(0, finish, f"Sign-in failed: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_close(self) -> None:
         if self.recorder is not None:
