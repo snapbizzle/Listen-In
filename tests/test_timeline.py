@@ -1,6 +1,8 @@
 from PIL import Image, ImageDraw
 
-from app import assemble, capture
+import pytest
+
+from app import assemble, timeline
 
 
 def slide(text: str) -> Image.Image:
@@ -14,16 +16,17 @@ def slide(text: str) -> Image.Image:
 
 
 def run_frames(frames, monkeypatch, step_s=3.0):
-    """Feed screen samples through Capture._consider with a fake clock; return saved labels."""
-    c = object.__new__(capture.Capture)
-    c._last_frame = c._prev_sample = c._unsettled_since = None
+    """Feed screen samples through ScreenKeeper with a fake clock; return saved labels."""
+    keeper = object.__new__(timeline.ScreenKeeper)
+    keeper.threshold = 0.01
+    keeper.reset()
     saved, clock = [], [0.0]
-    c._save_frame = lambda img: saved.append(img.info["label"])
-    monkeypatch.setattr(capture.time, "time", lambda: clock[0])
+    keeper._save = lambda img: saved.append(img.info["label"])
+    monkeypatch.setattr(timeline.time, "time", lambda: clock[0])
     for label in frames:
         img = slide(label)
         img.info["label"] = label
-        c._consider(img)
+        keeper.consider(img)
         clock[0] += step_s
     return saved
 
@@ -41,6 +44,7 @@ def test_never_settling_screen_still_sampled(monkeypatch):
 
 
 def test_roster_headers_filtered():
+    capture = pytest.importorskip("app.capture")  # needs playwright (the bot), not the desktop app
     for header in ("In this meeting (2)", "Invited (1)", "In the lobby (3)"):
         assert capture.ROSTER_HEADER.search(header)
     assert not capture.ROSTER_HEADER.search("Bryce Marquardt")

@@ -2,7 +2,7 @@
 
 Two sources, fused:
   1. Teams UI: speaker on/off events from the meeting page (real names).
-  2. pyannote: voice clusters from the audio (SPEAKER_00, SPEAKER_01, ...).
+  2. Voice clusters from the audio (pyannote with an HF token, else sherpa-onnx).
 
 Each voice cluster is mapped to the Teams name it overlaps most. Words are then
 labeled by the cluster under them, so a name follows the *voice*, which stays
@@ -36,10 +36,78 @@ def pyannote_available() -> bool:
         return False
 
 
+def sherpa_available() -> bool:
+    try:
+        import sherpa_onnx  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def voice_turns(audio: np.ndarray) -> list[Turn]:
-    """Blocking. pyannote diarization -> non-overlapping turns. [] if unavailable."""
-    if not pyannote_available():
-        return []
+    """Blocking. Voice clusters -> turns. [] if no diarizer is available.
+
+    pyannote (needs HF_TOKEN + torch) when configured, else sherpa-onnx (small, no token)."""
+    if pyannote_available():
+        return _pyannote_turns(audio)
+    if sherpa_available():
+        return _sherpa_turns(audio)
+    return []
+
+
+# --- sherpa-onnx: pyannote's segmentation model + a WeSpeaker embedding, all ONNX ---------
+_SHERPA_URLS = {
+    "segmentation.tar.bz2": "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                            "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+    "embedding.onnx": "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                      "speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+}
+_sherpa = None
+
+
+def _sherpa_models() -> tuple[str, str]:
+    """Download the two small models (~33 MB) on first use. Returns (segmentation, embedding) paths."""
+    import tarfile
+    import urllib.request
+    d = config.DATA_DIR / "models" / "sherpa"
+    d.mkdir(parents=True, exist_ok=True)
+    seg = d / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"
+    emb = d / "embedding.onnx"
+    if not seg.exists():
+        log.info("downloading speaker segmentation model")
+        tmp = d / "segmentation.tar.bz2"
+        urllib.request.urlretrieve(_SHERPA_URLS["segmentation.tar.bz2"], tmp)
+        with tarfile.open(tmp) as t:
+            t.extractall(d, filter="data")
+        tmp.unlink()
+    if not emb.exists():
+        log.info("downloading speaker embedding model")
+        urllib.request.urlretrieve(_SHERPA_URLS["embedding.onnx"], str(emb) + ".part")
+        (d / "embedding.onnx.part").rename(emb)
+    return str(seg), str(emb)
+
+
+def _sherpa_turns(audio: np.ndarray) -> list[Turn]:
+    global _sherpa
+    with _lock:
+        import sherpa_onnx as so
+        if _sherpa is None:
+            seg, emb = _sherpa_models()
+            threads = max(1, min(4, (__import__("os").cpu_count() or 2) - 1))
+            cfg = so.OfflineSpeakerDiarizationConfig(
+                segmentation=so.OfflineSpeakerSegmentationModelConfig(
+                    pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=seg), num_threads=threads),
+                embedding=so.SpeakerEmbeddingExtractorConfig(model=emb, num_threads=threads),
+                clustering=so.FastClusteringConfig(num_clusters=-1, threshold=config.DIARIZATION_THRESHOLD),
+            )
+            if not cfg.validate():
+                raise RuntimeError("invalid sherpa-onnx diarization config")
+            _sherpa = so.OfflineSpeakerDiarization(cfg)
+        result = _sherpa.process(audio.astype(np.float32)).sort_by_start_time()
+        return [(seg.start, seg.end, f"S{seg.speaker:02d}") for seg in result]
+
+
+def _pyannote_turns(audio: np.ndarray) -> list[Turn]:
     global _pipeline
     with _lock:
         import torch
@@ -114,8 +182,8 @@ def label_words(words: list[dict], voice: list[Turn], ui: list[Turn]) -> tuple[l
         unnamed = sorted({c for *_, c in voice} - set(mapping))
         nice = {c: f"Speaker {i + 1}" for i, c in enumerate(unnamed)}
         turns = sorted(((s, e, mapping.get(c) or nice[c]) for s, e, c in voice))
-        method = ("voice clustering (pyannote), names matched from the Teams speaking indicator"
-                  if mapping else "voice clustering (pyannote); names unknown")
+        method = ("voice clustering, names matched from the Teams speaking indicator"
+                  if mapping else "voice clustering; names unknown")
     elif ui:
         turns = sorted(ui)
         method = "Teams speaking indicator only (no voice clustering)"

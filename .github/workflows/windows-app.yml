@@ -1,0 +1,76 @@
+name: Windows app
+
+on:
+  push:
+    paths: ["app/**", "desktop/**", "tests/**", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to publish the "desktop-latest" download from main
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r desktop/requirements.txt pyinstaller==6.22.3 pytest
+
+      - name: Unit tests
+        run: python -m pytest -q tests
+
+      - name: Build portable app
+        run: pyinstaller desktop/listen_in.spec --noconfirm
+
+      - name: Make a spoken test recording (Windows text-to-speech)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $s.SetOutputToWaveFile("$env:RUNNER_TEMP\selftest.wav", $fmt)
+          $voices = $s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }
+          Write-Host "voices: $($voices -join ', ')"
+          $s.SelectVoice($voices[0]); $s.Speak("Good morning everyone. Let's review the quarterly budget.")
+          $s.SelectVoice($voices[-1]); $s.Speak("Thanks. I will send the breakdown by Friday.")
+          $s.Dispose()
+
+      - name: Self-test the packaged app
+        shell: pwsh
+        env:
+          LISTEN_IN_DATA: ${{ runner.temp }}\selftest-data
+          LISTEN_IN_SELFTEST_WAV: ${{ runner.temp }}\selftest.wav
+          WHISPER_MODEL: tiny.en
+        run: |
+          $p = Start-Process -FilePath dist\Listen-In\Listen-In.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content "$env:LISTEN_IN_DATA\selftest.txt" -ErrorAction SilentlyContinue
+          Get-Content "$env:LISTEN_IN_DATA\listen-in.log" -Tail 40 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "self-test failed (exit $($p.ExitCode))" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item desktop\README-Windows.txt dist\Listen-In\README.txt
+          Compress-Archive -Path dist\Listen-In -DestinationPath Listen-In-windows.zip
+          "{0:N0} MB" -f ((Get-Item Listen-In-windows.zip).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Listen-In-windows
+          path: Listen-In-windows.zip
+
+      - name: Publish download (main only)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete desktop-latest --yes --cleanup-tag 2>$null
+          gh release create desktop-latest Listen-In-windows.zip --prerelease `
+            --title "Listen-In for Windows (latest build)" `
+            --notes "Portable Windows app built from $env:GITHUB_SHA. Unzip and run Listen-In.exe. See README.txt inside."

@@ -1,10 +1,27 @@
 # Listen-In
 
-A self-hosted bot that joins Microsoft Teams meetings and turns each one into a clean,
-speaker-labeled dataset you can drop into Claude (or anything else) to summarize.
+Turns Microsoft Teams meetings into a clean, speaker-labeled dataset (transcript, chat,
+screen captures) you can drop into Claude (or anything else) to summarize.
 
 It's a stripped-down take on [Vexa](https://github.com/Vexa-ai/vexa): one platform (Teams),
-one container, no GPU, no multi-tenant setup, and no AI summary. It just produces good input.
+no GPU, no multi-tenant setup, and no AI summary. It just produces good input.
+
+## Two ways to use it
+
+| | **Desktop app** (Windows, portable) | **Bot** (server, Docker) |
+|---|---|---|
+| How | Records the meeting on the laptop you're attending from | A bot joins the meeting as a guest |
+| In the participant list | Nothing extra | "Listen-In" (Teams labels it an unverified bot unless your admin allows bots) |
+| You need to attend | Yes | No |
+| Speaker names | You by name; others as Speaker 1, 2… | Everyone by name (from Teams' speaking indicator) |
+| Chat | Not captured | Captured |
+| Screen captures | Teams window or whole screen | The shared screen |
+
+**Desktop app:** download `Listen-In-windows.zip` from the
+[latest build](https://github.com/snapbizzle/Listen-In/releases/tag/desktop-latest), unzip, run
+`Listen-In.exe`. `README.txt` inside covers the rest. Source: [`desktop/`](desktop/).
+It captures your microphone and the meeting audio as separate tracks: words louder on your mic
+are yours, and the rest are grouped by voice. The rest of this README is about the bot.
 
 ## What you get per meeting
 
@@ -69,11 +86,12 @@ don't need the screenshots.
    - grabs the shared-screen area every 3 s and keeps a frame only when it visibly changed.
 4. **Leave** when the meeting ends, you press Stop, it has been silent for 10 min, or after 4 h.
 5. **Transcribe** with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (local, CPU) with word timestamps.
-6. **Diarize.** [pyannote](https://github.com/pyannote/pyannote-audio) clusters voices
-   (`SPEAKER_00`, `SPEAKER_01`…). Each cluster is mapped to the Teams name whose "speaking"
-   indicator overlaps it most, and each word gets the speaker of the voice under it. So names come
-   from Teams, and their boundaries come from the actual voices. Voices that never lit a tile
-   show as `Speaker N`. Without an `HF_TOKEN`, labels come from the Teams indicator alone.
+6. **Diarize.** Voices are clustered: by [pyannote](https://github.com/pyannote/pyannote-audio)
+   if `HF_TOKEN` is set, otherwise by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (small,
+   no token; its models download automatically). Each cluster is mapped to the Teams name whose
+   "speaking" indicator overlaps it most, and each word gets the speaker of the voice under it. So
+   names come from Teams, and their boundaries come from the actual voices. Voices that never lit
+   a tile show as `Speaker N`.
 7. **Assemble** speech, chat and screen changes into one timeline.
 
 ## Setup (VPS)
@@ -84,15 +102,15 @@ Recommended: 4 vCPU / 8 GB RAM (Whisper `small` + pyannote on CPU take roughly
 ```bash
 git clone https://github.com/snapbizzle/Listen-In.git && cd Listen-In
 cp .env.example .env
-# edit .env: set API_KEY (openssl rand -hex 24) and HF_TOKEN (see below)
+# edit .env: set API_KEY (openssl rand -hex 24); HF_TOKEN is optional (see below)
 docker compose up -d --build
 ```
 
-**Hugging Face token (for voice clustering).** Create a read token at
-https://huggingface.co/settings/tokens and accept the model terms at
-https://huggingface.co/pyannote/speaker-diarization-community-1. Without it everything still
-works, but speaker labels rely only on the Teams indicator. To skip pyannote entirely
-(about 1.5 GB smaller image), build with `docker compose build --build-arg DIARIZATION=0`.
+**Hugging Face token (optional).** Voice clustering works without one, using sherpa-onnx.
+To use pyannote instead, create a read token at https://huggingface.co/settings/tokens,
+accept the model terms at https://huggingface.co/pyannote/speaker-diarization-community-1, and
+set `HF_TOKEN`. If you won't use pyannote, build with
+`docker compose build --build-arg DIARIZATION=0` for an image about 1.5 GB smaller.
 
 **Reaching it remotely.** The port binds to `127.0.0.1:8080`. Put a TLS reverse proxy in front;
 with [Caddy](https://caddyserver.com) that's one line in a `Caddyfile`:
@@ -178,3 +196,12 @@ python -m pytest tests
 
 Running the bot outside Docker needs `Xvfb`, PulseAudio and ffmpeg (see `entrypoint.sh` for the
 setup). Set `CHROMIUM_PATH` to use a system Chromium instead of Playwright's.
+
+Desktop app from source (Windows, Python 3.12):
+
+```bash
+pip install -r desktop/requirements.txt
+python desktop/main.py              # the app
+python desktop/main.py --selftest   # checks every component, writes Listen-In data/selftest.txt
+pyinstaller desktop/listen_in.spec  # builds dist/Listen-In/ (CI does this on every push)
+```

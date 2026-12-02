@@ -41,6 +41,9 @@ WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE") or None  # None = auto-det
 # Diarization (pyannote). Needs a Hugging Face token with the model's terms accepted.
 HF_TOKEN = os.environ.get("HF_TOKEN", "")
 DIARIZATION_MODEL = os.environ.get("DIARIZATION_MODEL", "pyannote/speaker-diarization-community-1")
+# Used when HF_TOKEN isn't set: the sherpa-onnx diarizer (no token, no torch). Lower = more
+# readily splits voices into separate speakers; higher = more readily merges them.
+DIARIZATION_THRESHOLD = _float("DIARIZATION_THRESHOLD", 0.35)
 # Teams' speaking indicator trails the audio slightly; shift it back by this much.
 SPEAKER_UI_LAG_S = _float("SPEAKER_UI_LAG_S", 0.4)
 

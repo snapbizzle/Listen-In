@@ -6,3 +6,4 @@ faster-whisper==1.2.1
 playwright==1.65.2
 pillow==13.0.0
 numpy==2.5.5
+sherpa-onnx==2.0.3

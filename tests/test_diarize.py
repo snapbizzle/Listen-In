@@ -29,7 +29,7 @@ def test_label_words_with_voice_clusters_names_and_numbers():
     w = words((1, 2, "hi"), (6, 7, "hello"), (13, 14, "hey"))
     out, method = diarize.label_words(w, voice, ui)
     assert [x["speaker"] for x in out] == ["Alice", "Bob", "Speaker 1"]
-    assert "pyannote" in method
+    assert "voice clustering" in method
 
 
 def test_ui_only_labeling_and_smoothing():

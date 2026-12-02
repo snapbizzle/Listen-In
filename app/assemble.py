@@ -14,6 +14,11 @@ SENTENCE_GAP_S = 2.0   # same speaker: a pause this long after a finished senten
 LONG_GAP_S = 8.0       # ...and this long starts one even mid-sentence
 MAX_UTTERANCE_S = 90   # split long monologues at the next sentence end
 _SENTENCE_END = (".", "?", "!")
+SOURCES = {
+    "teams": "Microsoft Teams meeting (Listen-In bot)",
+    "local": "Microsoft Teams meeting (recorded on the participant's computer)",
+    "upload": "Uploaded recording",
+}
 _ROSTER_HEADER = re.compile(r"\(\d+\)\s*$")  # "In this meeting (2)" from older event logs
 
 
@@ -91,7 +96,7 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
           "| | |", "|---|---|",
           f"| Date | {date} |",
           f"| Duration | {_dur(meta.get('duration_s') or 0)} |",
-          f"| Source | {'Microsoft Teams meeting' if meta.get('source') == 'teams' else 'Uploaded recording'} |",
+          f"| Source | {SOURCES.get(meta.get('source'), 'Recording')} |",
           f"| Language | {language or 'unknown'} |",
           f"| Speaker labels | {speaker_method} |",
           f"| Chat messages | {len(chat)} |",
@@ -99,9 +104,9 @@ def build(out_dir: Path, meta: dict, words: list[dict], events: list[dict],
           "",
           "> **About this transcript.** It was generated automatically. Speech was transcribed by "
           "Whisper and may contain misheard words, especially names and jargon. Times are "
-          "`[HH:MM:SS]` from the start of the recording. Speaker names come from Teams' "
-          "\"who is talking\" indicator matched to voices; `Speaker N` is a voice that could "
-          "not be matched to a name, and attribution can be wrong during crosstalk. "
+          "`[HH:MM:SS]` from the start of the recording. How speakers were labeled is listed "
+          "under *Speaker labels* above; `Speaker N` is a voice that could not be matched to a "
+          "name, and attribution can be wrong during crosstalk. "
           "`[CHAT]` lines are messages from the meeting chat. `[SCREEN]` lines mark a change in "
           "the shared screen and name the image file showing it.",
           ""]

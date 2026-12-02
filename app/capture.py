@@ -15,17 +15,17 @@ bot saves DOM snapshots under debug/ so they can be fixed from a real meeting.
 import asyncio
 import hashlib
 import io
-import json
 import logging
 import re
 import time
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image
 from playwright.async_api import Page
 
 from . import config
+from .timeline import EventLog, ScreenKeeper
 
 log = logging.getLogger(__name__)
 
@@ -33,8 +33,6 @@ log = logging.getLogger(__name__)
 ID_LIKE = re.compile(r"^[0-9a-f-]{16,}$|stream|tile|outline|video|participant|^\d+$", re.I)
 
 # Roster section headers, e.g. "In this meeting (2)", "Invited (1)", "In the lobby (3)".
-UNSETTLED_MAX_S = 30  # keep a frame at least this often while the screen never settles
-
 ROSTER_HEADER = re.compile(r"\(\d+\)\s*$|^(in this meeting|invited|in the lobby|others|suggestions)\b", re.I)
 
 SEL = {
@@ -149,21 +147,6 @@ async def _first_visible(page: Page, sels: list[str]):
     return None
 
 
-class EventLog:
-    def __init__(self, path: Path, rec_start: float):
-        self.path = path
-        self.rec_start = rec_start
-        self._f = open(path, "a", encoding="utf-8")
-
-    def write(self, type_: str, t: float | None = None, **data) -> None:
-        t = time.time() - self.rec_start if t is None else t
-        self._f.write(json.dumps({"t": round(t, 2), "type": type_, **data}) + "\n")
-        self._f.flush()
-
-    def close(self) -> None:
-        self._f.close()
-
-
 class Capture:
     def __init__(self, page: Page, out_dir: Path, rec_start: float):
         self.page = page
@@ -175,10 +158,7 @@ class Capture:
         (out_dir / "debug").mkdir(exist_ok=True)
         self._chat_seen: set[str] = set()
         self._people_seen: set[str] = set()
-        self._last_frame: Image.Image | None = None
-        self._prev_sample: Image.Image | None = None
-        self._unsettled_since: float | None = None
-        self._frame_no = 0
+        self.screens = ScreenKeeper(self.screens_dir, self.log, config.SCREEN_CHANGE_THRESHOLD)
         self._sharing = False
         self._tasks: list[asyncio.Task] = []
 
@@ -316,7 +296,7 @@ class Capture:
             if el is None:
                 if self._sharing:
                     self._sharing = False
-                    self._last_frame = None
+                    self.screens.reset()
                     self.log.write("screen_share_end")
                 continue
             try:
@@ -326,28 +306,9 @@ class Capture:
             img = Image.open(io.BytesIO(png)).convert("RGB")
             if not self._sharing:
                 self._sharing = True
-                self._prev_sample = None
+                self.screens.reset()
                 self.log.write("screen_share_start")
-            self._consider(img)
-
-    def _consider(self, img: Image.Image) -> None:
-        """Keep a frame when the screen differs from the last kept frame AND has settled
-        (looks the same as the previous sample), so app switches, scrolling and slide
-        transitions don't produce a burst of half-drawn frames. A screen that never
-        settles (video, live demo) still gets a frame every UNSETTLED_MAX_S."""
-        small = self._small(img)
-        prev, self._prev_sample = self._prev_sample, small
-        now = time.time()
-        if self._last_frame is not None and self._diff(small, self._last_frame) < config.SCREEN_CHANGE_THRESHOLD:
-            self._unsettled_since = None
-            return  # same as what we already kept
-        settled = prev is not None and self._diff(small, prev) < config.SCREEN_CHANGE_THRESHOLD
-        if self._unsettled_since is None:
-            self._unsettled_since = now
-        if settled or now - self._unsettled_since >= UNSETTLED_MAX_S:
-            self._last_frame = small
-            self._unsettled_since = None
-            self._save_frame(img)
+            self.screens.consider(img)
 
     async def _find_share(self):
         el = await _first_visible(self.page, SEL["screen_share"])
@@ -366,21 +327,3 @@ class Capture:
         loc = self.page.locator("video, canvas").nth(idx)
         wrapped = await loc.evaluate("v => !!v.closest('[data-stream-type][data-tid]:not([data-stream-type*=\"Screen\"])')")
         return None if wrapped else loc
-
-    @staticmethod
-    def _small(img: Image.Image) -> Image.Image:
-        return img.convert("L").resize((192, 108))  # fine enough that one new line of slide text registers
-
-    @staticmethod
-    def _diff(a: Image.Image, b: Image.Image) -> float:
-        """Fraction of pixels that changed. The per-pixel tolerance ignores compression shimmer."""
-        d = ImageChops.difference(a, b).point(lambda p: 255 if p > 32 else 0)
-        return d.histogram()[255] / (a.width * a.height)
-
-    def _save_frame(self, img: Image.Image) -> None:
-        self._frame_no += 1
-        t = time.time() - self.rec_start
-        hh, mm, ss = int(t // 3600), int(t % 3600 // 60), int(t % 60)
-        name = f"{self._frame_no:03d}_{hh:02d}-{mm:02d}-{ss:02d}.jpg"
-        img.save(self.screens_dir / name, "JPEG", quality=85)
-        self.log.write("screen", file=f"screens/{name}")
