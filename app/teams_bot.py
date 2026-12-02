@@ -9,6 +9,7 @@ data/meetings/<id>/debug/ and update the table.
 """
 
 import asyncio
+import re
 import logging
 import os
 import time
@@ -38,15 +39,26 @@ SELECTORS = {
     "camera_off_button": [  # shown while the camera is on
         'button[aria-label*="Turn off camera"]', 'button[aria-label*="Turn camera off"]',
         'button[aria-label*="Turn off video"]', 'button[aria-label*="Turn video off"]',
+        '[data-tid="toggle-video"]:checked:not([disabled])',
         '[data-tid="toggle-video"][aria-checked="true"]',
     ],
     "mic_off_button": [  # shown while the mic is on
         'button[aria-label*="Mute mic"]', 'button[aria-label*="Turn off microphone"]',
+        '[data-tid="toggle-mute"]:checked:not([disabled])',
         '[data-tid="toggle-mute"][aria-checked="true"]',
     ],
+    # The bot has no camera/mic, so Teams warns about it; dismissing it still joins
+    # with computer audio (listen-only), which is what we want.
     "no_media_dialog": [
         'button:has-text("Continue without audio or video")',
         'button[aria-label*="Continue without audio"]',
+    ],
+    "computer_audio": [  # make sure we join with audio *output*, not "Don't use audio"
+        'input[type="radio"][aria-label="Computer audio"]:not(:checked)',
+    ],
+    "speaker_off": [  # in-call speaker muted: turn it on, or we record silence
+        'button[aria-label*="Turn speaker on"]', 'button[aria-label*="Speaker is off"]',
+        'button[title="Speaker is off"]',
     ],
     "join_button": [
         '[data-tid="prejoin-join-button"]',
@@ -106,6 +118,25 @@ async def _wait_for(page: Page, keys: list[str], timeout_s: float,
                 return k
         await asyncio.sleep(1)
     return None
+
+
+def clean_name(name: str) -> str:
+    """Teams rejects display names with characters other than letters, digits, spaces and - ' . _ @."""
+    cleaned = re.sub(r"[^\w\s\-'.@]", "", name, flags=re.UNICODE).strip()
+    return re.sub(r"\s+", " ", cleaned) or "Notetaker"
+
+
+async def _dismiss(page: Page, key: str) -> bool:
+    """Click the element for `key` if it's showing. Returns whether something was clicked."""
+    el = await _find(page, key)
+    if not el:
+        return False
+    try:
+        await el.click(timeout=3000)
+        await asyncio.sleep(0.5)
+        return True
+    except Exception:
+        return False
 
 
 async def _shot(page: Page, out_dir: Path, name: str) -> None:
@@ -172,25 +203,25 @@ async def _session(page: Page, url: str, bot_name: str, out_dir: Path, audio: Me
     if not await _wait_for(page, ["name_input", "no_media_dialog"], 60):
         await _shot(page, out_dir, "error_prejoin")
         raise JoinError("pre-join screen not found (see debug/error_prejoin.png)")
-    dlg = await _find(page, "no_media_dialog")
-    if dlg:
-        await dlg.click()
-        await _wait_for(page, ["name_input"], 20)
+    # The no-media warning pops up a few seconds after the page renders: give it time,
+    # then dismiss it (and again right before joining, in case it was late).
+    await _wait_for(page, ["no_media_dialog"], 6)
+    await _dismiss(page, "no_media_dialog")
     name = await _find(page, "name_input")
     if name:
-        await name.fill(bot_name)
-    for key in ("camera_off_button", "mic_off_button"):
-        el = await _find(page, key)
-        if el:
-            try:
-                await el.click(timeout=3000)
-            except Exception:
-                pass
+        await name.fill(clean_name(bot_name))
+    for key in ("camera_off_button", "mic_off_button", "computer_audio"):
+        await _dismiss(page, key)
+    await _dismiss(page, "no_media_dialog")
     await _shot(page, out_dir, "prejoin")
     join = await _find(page, "join_button")
     if not join:
         await _shot(page, out_dir, "error_join_button")
         raise JoinError("join button not found (see debug/error_join_button.png)")
+    await asyncio.sleep(1.5)  # the button fades in; clicking mid-animation can be ignored
+    if not await join.is_enabled():
+        await _shot(page, out_dir, "error_join_disabled")
+        raise JoinError("join button is disabled (see debug/error_join_disabled.png)")
     await join.click()
 
     # 3. Lobby: wait to be admitted.
@@ -205,6 +236,7 @@ async def _session(page: Page, url: str, bot_name: str, out_dir: Path, audio: Me
         raise JoinError("not admitted to the meeting (see debug/error_not_admitted.png)")
 
     # 4. In the call: record audio and capture speakers/chat/screens until it ends.
+    await _dismiss(page, "speaker_off")
     on_status("recording")
     rec_start = await audio.start_recording()
     on_recording(rec_start)
